@@ -1,8 +1,12 @@
 using Ambev.DeveloperEvaluation.Application;
+using Ambev.DeveloperEvaluation.Application.Sales.Abstractions;
+using Ambev.DeveloperEvaluation.Application.Sales.Registration;
 using Ambev.DeveloperEvaluation.Common.HealthChecks;
 using Ambev.DeveloperEvaluation.Common.Logging;
 using Ambev.DeveloperEvaluation.Common.Security;
 using Ambev.DeveloperEvaluation.Common.Validation;
+using Ambev.DeveloperEvaluation.Infrastructure.Events;
+using Ambev.DeveloperEvaluation.Infrastructure.Persistence.Repositories;
 using Ambev.DeveloperEvaluation.IoC;
 using Ambev.DeveloperEvaluation.ORM;
 using Ambev.DeveloperEvaluation.WebApi.Middleware;
@@ -30,11 +34,11 @@ public class Program
             builder.Services.AddSwaggerGen();
 
             builder.Services.AddDbContext<DefaultContext>(options =>
-                options.UseNpgsql(
-                    builder.Configuration.GetConnectionString("DefaultConnection"),
-                    b => b.MigrationsAssembly("Ambev.DeveloperEvaluation.ORM")
-                )
-            );
+               options.UseNpgsql(
+                   builder.Configuration.GetConnectionString("DefaultConnection"),
+                   b => b.MigrationsAssembly("Ambev.DeveloperEvaluation.ORM")
+               )
+           );
 
             builder.Services.AddJwtAuthentication(builder.Configuration);
 
@@ -52,7 +56,37 @@ public class Program
 
             builder.Services.AddTransient(typeof(IPipelineBehavior<,>), typeof(ValidationBehavior<,>));
 
+
+            builder.Services.AddSalesModule();
+            builder.Services.AddScoped<IEventPublisher, LoggerEventPublisher>();
+            builder.Services.AddScoped<ISaleRepository, SaleRepository>();
+            builder.Services.AddScoped<DbContext, DefaultContext>();
+
             var app = builder.Build();
+
+
+            using (var scope = app.Services.CreateScope())
+            {
+                var logger = scope.ServiceProvider.GetRequiredService<ILogger<Program>>();
+                var ctx = scope.ServiceProvider.GetRequiredService<DefaultContext>();
+
+                const int maxAttempts = 10;
+                for (int attempt = 1; attempt <= maxAttempts; attempt++)
+                {
+                    try
+                    {
+                        logger.LogInformation("Applying EF Core migrations, attempt {Attempt}/{Max}", attempt, maxAttempts);
+                        ctx.Database.Migrate();
+                        logger.LogInformation("Migrations applied successfully.");
+                        break;
+                    }
+                    catch (Exception ex) when (attempt < maxAttempts)
+                    {
+                        logger.LogWarning(ex, "Migration failed (attempt {Attempt}). Retrying in 2 seconds...", attempt);
+                        Task.Delay(TimeSpan.FromSeconds(2));
+                    }
+                }
+            }
             app.UseMiddleware<ValidationExceptionMiddleware>();
 
             if (app.Environment.IsDevelopment())

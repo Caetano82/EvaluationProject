@@ -1,0 +1,1 @@
+namespace Ambev.DeveloperEvaluation.Domain.Events { public record SaleModified(Guid SaleId); }
